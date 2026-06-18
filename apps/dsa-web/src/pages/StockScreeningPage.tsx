@@ -38,6 +38,7 @@ import {
   type AlphaSiftStrategy,
 } from '../api/alphasift';
 import { formatParsedApiError, getParsedApiError, toApiErrorMessage, type ParsedApiError } from '../api/error';
+import { localQuantApi, type LocalQuantScreenResponse } from '../api/localQuant';
 import { AppPage, Button, InlineAlert } from '../components/common';
 
 const MARKETS = [{ id: 'cn', label: 'A 股' }];
@@ -441,6 +442,11 @@ const StockScreeningPage: React.FC = () => {
   const [market, setMarket] = useState(restoredTask?.market || 'cn');
   const [strategy, setStrategy] = useState(restoredTask?.strategy || 'dual_low');
   const [strategies, setStrategies] = useState<AlphaSiftStrategy[]>([]);
+  const [localTradeDate, setLocalTradeDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [localStrategy, setLocalStrategy] = useState('ma_momentum');
+  const [localStrategies, setLocalStrategies] = useState<AlphaSiftStrategy[]>([]);
+  const [localStockPool, setLocalStockPool] = useState('');
+  const [localLoading, setLocalLoading] = useState(false);
   const [maxResults, setMaxResults] = useState(restoredTask?.maxResults || 3);
   const [candidates, setCandidates] = useState<AlphaSiftCandidate[]>([]);
   const [hotspots, setHotspots] = useState<AlphaSiftHotspot[]>([]);
@@ -551,6 +557,21 @@ const StockScreeningPage: React.FC = () => {
       setStrategyLoadError(err instanceof Error ? err.message : 'AlphaSift 策略列表加载失败');
     } finally {
       setLoadingStrategies(false);
+    }
+  }, []);
+
+  const loadLocalStrategies = useCallback(async () => {
+    try {
+      const result = await localQuantApi.getStrategies();
+      const loadedStrategies = result.strategies || [];
+      setLocalStrategies(loadedStrategies);
+      if (loadedStrategies.length > 0) {
+        setLocalStrategy((currentStrategy) =>
+          loadedStrategies.some((item) => item.id === currentStrategy) ? currentStrategy : loadedStrategies[0].id,
+        );
+      }
+    } catch {
+      setLocalStrategies([]);
     }
   }, []);
 
@@ -669,6 +690,10 @@ const StockScreeningPage: React.FC = () => {
       active = false;
     };
   }, [loadHotspots, loadStrategies]);
+
+  useEffect(() => {
+    void loadLocalStrategies();
+  }, [loadLocalStrategies]);
 
   useEffect(() => {
     if (!activeTaskId) {
@@ -821,6 +846,45 @@ const StockScreeningPage: React.FC = () => {
       setCandidates([]);
       setLoading(false);
       setError(toApiErrorMessage(err, '选股任务提交失败，请稍后重试。'));
+    }
+  };
+
+  const handleLocalQuantSubmit = async () => {
+    setLocalLoading(true);
+    setError('');
+    setLoading(false);
+    setActiveTaskId(null);
+    setTaskProgress(0);
+    setTaskMessage('');
+    clearPersistedScreenTask();
+
+    try {
+      const stockPool = localStockPool
+        .split(/[\s,，]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const result: LocalQuantScreenResponse = await localQuantApi.screen({
+        tradeDate: localTradeDate,
+        strategy: localStrategy,
+        maxResults,
+        stockPool: stockPool.length > 0 ? stockPool : undefined,
+      });
+      applyScreenResult({
+        ...result,
+        llmRanked: true,
+        dsaEnrichment: {
+          enabled: false,
+          requestedCount: result.candidates?.length || 0,
+          enrichedCount: 0,
+        },
+      } as AlphaSiftScreenResponse);
+    } catch (err) {
+      setCandidates([]);
+      setScreenMeta(null);
+      setExpandedCode(null);
+      setError(toApiErrorMessage(err, '本地历史选股失败，请检查日期、股票池和数据源。'));
+    } finally {
+      setLocalLoading(false);
     }
   };
 
@@ -1220,6 +1284,75 @@ const StockScreeningPage: React.FC = () => {
           >
             <Play className="h-4 w-4" />
             运行选股
+          </Button>
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-emerald-500/30 bg-card/95 p-4 shadow-soft-card">
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">本地历史选股</h2>
+            <p className="mt-1 text-xs leading-5 text-secondary-text">
+              按指定交易日期读取该日及之前的历史日线，适合做历史截面筛选和回测前候选生成。
+            </p>
+          </div>
+          <span className="w-fit rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-500">
+            local_quant
+          </span>
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-[170px_1fr_1.6fr_auto] lg:items-end">
+          <label className="space-y-2 text-xs font-medium text-secondary-text">
+            交易日期
+            <input
+              className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground outline-none transition-colors focus:border-emerald-500"
+              type="date"
+              value={localTradeDate}
+              disabled={localLoading || loading}
+              onChange={(event) => setLocalTradeDate(event.target.value)}
+            />
+          </label>
+
+          <label className="space-y-2 text-xs font-medium text-secondary-text">
+            本地策略
+            <select
+              className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground outline-none transition-colors focus:border-emerald-500"
+              value={localStrategy}
+              disabled={localLoading || loading}
+              onChange={(event) => setLocalStrategy(event.target.value)}
+            >
+              {localStrategies.length === 0 ? (
+                <option value={localStrategy}>{localStrategy}</option>
+              ) : (
+                localStrategies.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name || item.title || item.id}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+
+          <label className="space-y-2 text-xs font-medium text-secondary-text">
+            股票池
+            <input
+              className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm text-foreground outline-none transition-colors focus:border-emerald-500"
+              value={localStockPool}
+              disabled={localLoading || loading}
+              placeholder="留空使用 STOCK_LIST；也可输入 600519, 300750"
+              onChange={(event) => setLocalStockPool(event.target.value)}
+            />
+          </label>
+
+          <Button
+            className="h-11 min-w-40 border-emerald-500/40 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/20 hover:text-foreground"
+            isLoading={localLoading}
+            loadingText="历史选股中..."
+            disabled={localLoading || loading}
+            onClick={() => void handleLocalQuantSubmit()}
+          >
+            <Play className="h-4 w-4" />
+            运行历史选股
           </Button>
         </div>
       </section>

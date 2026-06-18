@@ -34,6 +34,12 @@ from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger(__name__)
 
+# Windows registry MIME mappings can report JavaScript as text/plain in some
+# environments, which makes browsers reject Vite module scripts. Register the
+# web-safe types before Starlette StaticFiles guesses response media types.
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+
 # Match src="/assets/foo.js" / href="/assets/foo.css" produced by the
 # vite build. Used by the startup self-check to surface packaging
 # mismatches early (see GitHub #1064 / #1065 / #1050).
